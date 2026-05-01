@@ -1,0 +1,89 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: hangman-db-prod
+    environment:
+      POSTGRES_USER: ${DB_USER:-hangman}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME:-hangman_db}
+    volumes:
+      - postgres-data-prod:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-hangman}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - hangman-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: hangman-redis-prod
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis-data-prod:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - hangman-network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: hangman-backend-prod
+    environment:
+      - DATABASE_URL=postgresql://${DB_USER:-hangman}:${DB_PASSWORD}@db:5432/${DB_NAME:-hangman_db}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - ENVIRONMENT=production
+      - CORS_ORIGINS=${CORS_ORIGINS:-["https://yourdomain.com"]}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - hangman-network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: production
+    container_name: hangman-frontend-prod
+    restart: unless-stopped
+    networks:
+      - hangman-network
+
+  nginx:
+    image: nginx:alpine
+    container_name: hangman-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infrastructure/nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - backend
+      - frontend
+    restart: unless-stopped
+    networks:
+      - hangman-network
+
+volumes:
+  postgres-data-prod:
+  redis-data-prod:
+
+networks:
+  hangman-network:
+    driver: bridge
